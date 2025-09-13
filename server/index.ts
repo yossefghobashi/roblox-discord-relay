@@ -1,55 +1,71 @@
-import express from "express";
-import fetch from "node-fetch";
+import express, { type Request, Response, NextFunction } from "express";
+import { registerRoutes } from "./routes";
+import { setupVite, serveStatic, log } from "./vite";
 
 const app = express();
 app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
 
-const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK_URL;
-const TRANSLATE_API = "https://libretranslate.de/translate"; // free public API
+app.use((req, res, next) => {
+  const start = Date.now();
+  const path = req.path;
+  let capturedJsonResponse: Record<string, any> | undefined = undefined;
 
-app.post("/relay", async (req, res) => {
-  const { username, message } = req.body;
+  const originalResJson = res.json;
+  res.json = function (bodyJson, ...args) {
+    capturedJsonResponse = bodyJson;
+    return originalResJson.apply(res, [bodyJson, ...args]);
+  };
 
-  if (!DISCORD_WEBHOOK) {
-    return res.status(500).json({ error: "Discord webhook URL not configured" });
-  }
-
-  // Translate to English (you can change "en" to another target language)
-  let translated = message;
-  try {
-    const response = await fetch(TRANSLATE_API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        q: message,
-        source: "auto",  // auto-detect language
-        target: "en"
-      })
-    });
-
-    if (response.ok) {
-      const data = await response.json() as any;
-      if (data?.translatedText) {
-        translated = data.translatedText;
+  res.on("finish", () => {
+    const duration = Date.now() - start;
+    if (path.startsWith("/api")) {
+      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
+      if (capturedJsonResponse) {
+        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
       }
-    } else {
-      console.error("Translation API returned status:", response.status);
-    }
-  } catch (err) {
-    console.error("Translation error:", err);
-    // If translation fails, just use the original message
-  }
 
-  // Send to Discord
-  await fetch(DISCORD_WEBHOOK, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      content: `**${username}:** ${message}\n*(Translated: ${translated})*`
-    })
+      if (logLine.length > 80) {
+        logLine = logLine.slice(0, 79) + "…";
+      }
+
+      log(logLine);
+    }
   });
 
-  res.sendStatus(200);
+  next();
 });
 
-app.listen(5000, () => console.log("Relay running on port 5000"));
+(async () => {
+  const server = await registerRoutes(app);
+
+  app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+    const status = err.status || err.statusCode || 500;
+    const message = err.message || "Internal Server Error";
+
+    res.status(status).json({ message });
+    throw err;
+  });
+
+  // importantly only setup vite in development and after
+  // setting up all the other routes so the catch-all route
+  // doesn't interfere with the other routes
+  if (app.get("env") === "development") {
+    await setupVite(app, server);
+  } else {
+    serveStatic(app);
+  }
+
+  // ALWAYS serve the app on the port specified in the environment variable PORT
+  // Other ports are firewalled. Default to 5000 if not specified.
+  // this serves both the API and the client.
+  // It is the only port that is not firewalled.
+  const port = parseInt(process.env.PORT || '5000', 10);
+  server.listen({
+    port,
+    host: "0.0.0.0",
+    reusePort: true,
+  }, () => {
+    log(`serving on port ${port}`);
+  });
+})();

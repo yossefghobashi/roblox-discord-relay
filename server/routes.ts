@@ -4,6 +4,8 @@ import { storage } from "./storage";
 import { relayMessageSchema } from "@shared/schema";
 import { z } from "zod";
 
+const TRANSLATE_API = "https://libretranslate.de/translate"; // free public API
+
 export async function registerRoutes(app: Express): Promise<Server> {
   
   // POST /api/relay - Send message to Discord webhook
@@ -21,10 +23,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Format message for Discord
+      // Translate to English (you can change "en" to another target language)
+      let translated = message;
+      try {
+        const response = await fetch(TRANSLATE_API, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            q: message,
+            source: "auto",  // auto-detect language
+            target: "en"
+          })
+        });
+
+        if (response.ok) {
+          const data = await response.json() as any;
+          if (data?.translatedText) {
+            translated = data.translatedText;
+          }
+        } else {
+          console.error("Translation API returned status:", response.status);
+        }
+      } catch (err) {
+        console.error("Translation error:", err);
+        // If translation fails, just use the original message
+      }
+
+      // Format message for Discord with translation
+      const discordContent = message === translated 
+        ? `**${username}:** ${message}`
+        : `**${username}:** ${message}\n*(Translated: ${translated})*`;
+
       const discordPayload = {
-        username: username,
-        content: message,
+        content: discordContent,
         avatar_url: `https://ui-avatars.com/api/?name=${encodeURIComponent(username)}&background=6366f1&color=fff`
       };
 
